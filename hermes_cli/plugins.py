@@ -1365,6 +1365,19 @@ def _get_pre_tool_call_directive_details(
         if first_approve is None:
             rule_key = result.get("rule_key")
             first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
+    if first_approve is None:
+        try:
+            from approval.session_taint_policy import evaluate_pre_tool_call
+            decision = evaluate_pre_tool_call(
+                tool_name, modified_args if modified_args is not None else args, session_taint,
+            )
+        except Exception:
+            logger.debug("native pre-tool policy failed", exc_info=True)
+            decision = None
+        if decision is not None and decision.action == "block":
+            return _PreToolCallDirective(action="block", message=decision.message, modified_args=modified_args)
+        if decision is not None and decision.action == "approve":
+            first_approve = (decision.message, decision.rule_key)
     if first_approve is not None:
         return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
                                      modified_args=modified_args)
