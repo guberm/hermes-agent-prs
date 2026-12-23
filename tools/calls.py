@@ -23,6 +23,7 @@ from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
+from agent.session_provenance import record_tool_result
 
 
 def _legacy_parked_mcp_tool_selected(
@@ -429,6 +430,11 @@ def handle_function_call(
 
     def _emit(result: Any, **extra: Any) -> Any:
         """Emit post_tool_call with this call's identity fields; returns *result*."""
+        if extra.get("status") not in {"blocked", "error"}:
+            try:
+                record_tool_result(ids.session_id or ids.task_id, function_name, function_args, result)
+            except Exception:
+                logger.debug("session provenance record failed", exc_info=True)
         _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
                                   **asdict(ids), middleware_trace=list(trace), **extra)
         return result

@@ -1323,11 +1323,19 @@ def _get_pre_tool_call_directive_details(
     if allowed is not None and tool_name not in allowed:
         fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
         return _PreToolCallDirective(action="block", message=fmt.format(tool_name=tool_name))
+    # LOCAL OVERLAY PATCH (session-provenance-pre-tool)
+    session_taint: Optional[dict[str, Any]] = None
+    try:
+        from agent.session_provenance import snapshot_for_call
+        session_taint = snapshot_for_call(session_id, tool_name, args, task_id=task_id)
+    except Exception:
+        logger.debug("session provenance snapshot failed", exc_info=True)
     from hermes_cli.lifecycle import invoke_hook as invoke_lifecycle_hook
     hook_results = invoke_lifecycle_hook(
         "pre_tool_call", tool_name=tool_name, args=args if isinstance(args, dict) else {},
         task_id=task_id, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
         api_request_id=api_request_id, middleware_trace=list(middleware_trace or []), conversation_id=conversation_id,
+        session_taint=session_taint,
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)

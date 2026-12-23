@@ -1122,6 +1122,15 @@ def _commit_tool_result(
     persisted_result = _spill_tool_result(ref, function_result, budget)
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
+    try:
+        from agent.session_provenance import record_tool_result
+        if not (blocked or is_error):
+            record_tool_result(
+                getattr(agent, "session_id", "") or effective_task_id,
+                function_name, function_args, function_result,
+            )
+    except Exception:
+        logger.debug("session provenance record failed", exc_info=True)
     if not blocked:  # which checkouts the conversation works in (the composer's branch list)
         session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
