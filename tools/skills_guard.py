@@ -23,7 +23,8 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+# LOCAL OVERLAY PATCH (skill-install-script-guard)
+SCANNER_VERSION = "skills-guard-v22"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -1109,6 +1110,9 @@ def scan_skill(skill_path: Path, source: str = "community", *, trust_level: str 
                 findings.extend(scan_file(f, str(f.relative_to(skill_path)), skill=True))
     elif skill_path.is_file():
         findings.extend(scan_file(skill_path, skill_path.name, skill=True))
+    if skill_path.is_dir():
+        from tools.skills_guard_install_scripts import scan_install_scripts
+        findings.extend(Finding(*item) for item in scan_install_scripts(skill_path))
     if trust == "community":
         findings = [_community_note(f) for f in findings]
     verdict = _determine_verdict(findings)

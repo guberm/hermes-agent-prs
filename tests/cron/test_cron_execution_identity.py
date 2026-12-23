@@ -64,6 +64,11 @@ def test_tool_hook_in_a_ticked_job_sees_its_execution_and_none_outside(tmp_path)
             "repeat": {"times": None, "completed": 0}}]}))
         env = hermes_child_env(lambda k: not k.startswith(("HERMES_", "_HERMES_")) and not k.endswith(("_API_KEY", "_TOKEN")))
         env.update(HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+        # This HERMES_HOME is a throwaway tmp dir, so the worker's dependency boot would provision a
+        # real generation for it inside the store and swap the interpreter's working import path out
+        # from under the very import that needs it (cron.jobs -> hermes_yaml -> ruamel). Production's
+        # own script path sets the same flag for its children (cron/scheduler_script.py).
+        env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
         result = subprocess.run([sys.executable, "-c", _TICK], env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

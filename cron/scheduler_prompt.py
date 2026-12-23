@@ -14,6 +14,7 @@ import re
 from hermes_time import now as _hermes_now
 from typing import Optional
 
+from cron import prompt_registry
 from cron.scheduler_failure_copy import script_failure_summary
 
 # Log-record parity with the origin module.
@@ -325,7 +326,19 @@ def _build_job_prompt(
     omitted, the script (if any) runs inline as before. extra_prompt: Optional per-run context (from
     ``cronjob(action='run')``, 57331 — salvaged from #57342 by @liuhao1024).
     """
-    user_prompt = str(job.get("prompt") or "")
+    user_prompt, prompt_source, prompt_digest = prompt_registry.resolve_job_prompt(job)
+    if prompt_source.startswith("registry:"):
+        # Record WHICH bytes ran — version and digest — so an incident review can prove the text.
+        logger.info("cron job %s used prompt source=%s sha256=%s", job.get("id"), prompt_source,
+                    prompt_digest[:12])
+    elif prompt_source.startswith("refused:"):
+        # Strict pin: the operator asked for provable bytes, so an unverifiable prompt must not fire.
+        raise prompt_registry.PromptPinRefused(
+            f"job {job.get('id')} is pinned strict=true and its pin cannot be honoured "
+            f"({prompt_source})")
+    elif prompt_source.startswith("inline-fallback:"):
+        logger.warning("cron job %s could not honour its prompt pin (%s); using the inline prompt",
+                       job.get("id"), prompt_source)
     if extra_prompt:
         user_prompt = f"{user_prompt}\n\n## Run Context\n{extra_prompt}"
     prompt = user_prompt

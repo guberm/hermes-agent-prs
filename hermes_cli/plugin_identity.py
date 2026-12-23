@@ -29,8 +29,13 @@ from typing import Any, Iterator, Optional
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
 # parsing it on every discovery pass only spams warnings (#101962).
+# ``.muse-plugin``/``.antigravity-plugin`` are the same shape (displayName/capabilities/schemaVersion fields
+# Hermes ignores): superpowers ships both beside ``.hermes-plugin``, so without them one repo registers three
+# plugins under one name and duplicates every skill scan.
+# LOCAL OVERLAY PATCH (foreign-harness-manifests): skip every other-harness manifest dir.
 _FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
     ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin", ".kimi-plugin",
+    ".muse-plugin", ".antigravity-plugin",
 })
 # An installer's staging copy beside the plugins it replaces (``plugins_cmd_install``): read as a category, it
 # would answer to the plugin's own name mid-install.

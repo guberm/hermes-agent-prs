@@ -47,6 +47,10 @@ def _fire(home, mode):
     env = hermes_child_env(lambda k: not k.startswith(('HERMES_', '_HERMES_')) and not k.endswith(('_API_KEY', '_TOKEN')))
     env['HERMES_HOME'] = str(home)
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2])
+    # Throwaway data root: do not let the worker's dependency boot provision a generation for it and
+    # replace the interpreter's import path mid-startup (see the same flag in
+    # cron/scheduler_script.py, which sets it for every POSIX script child).
+    env['HERMES_DISABLE_LAZY_INSTALLS'] = '1'
     result = subprocess.run([sys.executable, '-c', _FIRE, mode], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

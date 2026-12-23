@@ -54,7 +54,8 @@ _JS_LOCKFILES = (
     ("pnpm-lock.yaml", "pnpm"), ("bun.lockb", "bun"), ("bun.lock", "bun"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"),
 )
 # package.json scripts / Makefile targets worth surfacing as verify commands.
-_VERIFY_TARGETS = ("test", "tests", "lint", "typecheck", "check", "build", "fmt", "format")
+# LOCAL OVERLAY PATCH (workspace-check-rules-sync): expose the workspace sync checker.
+_VERIFY_TARGETS = ("test", "tests", "lint", "typecheck", "check", "check-rules-sync", "build", "fmt", "format")
 _MAX_VERIFY_COMMANDS = 8
 _MAX_FACT_FILE_BYTES = 256 * 1024
 _GIT_TIMEOUT = 2.5

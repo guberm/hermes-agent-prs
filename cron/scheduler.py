@@ -40,6 +40,7 @@ if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
 from cron.worker_bootstrap import WORKER_MARKER, finish_worker_boot
+from cron import prompt_registry
 from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_cli.observability.shared_metrics_gateway import note_cron_execution, note_cron_skipped
 from cron.env_settings import cron_env_setting
@@ -1848,6 +1849,45 @@ def _open_cron_session_db(job: dict):
     return None
 
 
+# Recoverable turn stops for cron fires (2026-10 fleet: pending-tool deaths on
+# 049de1/4b785d/307b98/a4cf29/88f7ca): an interactive chat recovers these when the
+# human sends `continue`, but a cron fire has no human, so the run failed even
+# though one nudged turn in the same session usually completes it. Prefix-matched
+# because the reasons are parameterized — ``max_iterations_reached(3/3)``,
+# ``interrupted_during_api_call(<issuer>)`` (agent/turn_explainers.py).
+_CRON_CONTINUE_RETRY_PREFIXES = (
+    "pending_tool_result",
+    "budget_exhausted",
+    "max_iterations_reached",
+    "interrupted_during_api_call",
+)
+# Hard cap for the nudge turn. The primary turn already ran under the inactivity
+# watchdog; the nudge must not be able to hang the worker unbounded.
+_CRON_CONTINUE_RETRY_TIMEOUT_SECONDS = 900.0
+# The exact recovery message the interactive explainer tells the user to send.
+CRON_CONTINUE_NUDGE = "continue"
+
+
+def _turn_exit_needs_cron_continue(result: dict) -> bool:
+    """True when a cron turn result is a recoverable stop a `continue` nudge can finish.
+
+    Deliberately NOT eligible: ``rebuilt_restart_limit_exceeded`` (an exhausted
+    provider chain is still exhausted seconds later — the next scheduled fire is
+    the correct retry point), persistence/lease stops (a nudge cannot fix
+    storage), and any turn that already produced a deliverable answer.
+    """
+    reason = str(result.get("turn_exit_reason") or "").split("(")[0].strip()
+    if not any(reason == prefix for prefix in _CRON_CONTINUE_RETRY_PREFIXES):
+        return False
+    # Only rescue shapes that would fail or stay empty (mirrors _final_response_from_result):
+    # a failed/completed=False turn ships either the explainer text or a real error in
+    # final_response — both are nudge-eligible; a healthy max-iteration summary handoff
+    # (failed=False, completed=True, real response) must never be nudged.
+    if result.get("failed") is True or result.get("completed") is False:
+        return True
+    return not str(result.get("final_response") or "").strip()
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -1967,6 +2007,53 @@ def _run_agent_with_watchdog(
         raise RuntimeError(
             f"agent.run_conversation returned {type(result).__name__} instead of dict: {result!r}"
         )
+
+    if _turn_exit_needs_cron_continue(result):
+        logger.warning(
+            "Job '%s': turn stopped without a usable reply (%s) — sending `continue` "
+            "into the same session (a cron fire has no human to send it)",
+            job_name, result.get("turn_exit_reason"))
+        # The primary pool was shut down in the finally above; the nudge gets its
+        # own one-shot pool so it can never schedule onto a dead executor.
+        _retry_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            _retry_future = _retry_pool.submit(
+                _cron_context.run, agent.run_conversation, CRON_CONTINUE_NUDGE, task_id=task_id)
+            if worker_state is not None:
+                worker_state["future"] = _retry_future
+            _retry_deadline = time.monotonic() + _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+            _retry_result = None
+            while True:
+                _done, _ = concurrent.futures.wait({_retry_future}, timeout=_POLL_INTERVAL)
+                if _done:
+                    _abort_if_fire_claim_lost()
+                    _retry_result = _retry_future.result()
+                    break
+                if time.monotonic() >= _retry_deadline:
+                    logger.error(
+                        "Job '%s': continue-retry exceeded %.0fs — hard-interrupting and "
+                        "keeping the original failed turn result",
+                        job_name, _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS)
+                    from agent.interrupt_compat import request_hard_interrupt
+                    request_hard_interrupt(
+                        agent, "Cron continue-retry deadline exceeded",
+                        tool_reason="cron continue-retry deadline")
+                    if concurrent.futures.wait({_retry_future}, timeout=30.0).done:
+                        with contextlib.suppress(Exception):
+                            _retry_result = _retry_future.result()
+                    break
+                _abort_if_fire_claim_lost()
+                _heartbeat_run_claim_if_due()
+                _progress.tick()
+        finally:
+            # Abandon rather than block: a wedged nudge must not hold the worker.
+            _retry_pool.shutdown(wait=False, cancel_futures=True)
+        if isinstance(_retry_result, dict):
+            result = _retry_result
+        else:
+            logger.warning(
+                "Job '%s': continue-retry produced no result — keeping the original "
+                "turn failure (%s)", job_name, result.get("turn_exit_reason"))
     return result
 
 
@@ -2140,6 +2227,23 @@ def _prepare_job_prompt(
             "threat pattern (`cron/prompt_scan.py`)."
         )
         return (False, blocked_doc, "", str(block_exc)), None
+    except prompt_registry.PromptPinRefused as pin_exc:
+        # A strict pin that cannot be honoured: fail the run loudly with the reason, never fire
+        # instructions we cannot prove are the reviewed bytes.
+        logger.error("Job '%s' (ID: %s): prompt pin refused — %s", job_name, job_id, pin_exc)
+        refused_doc = (
+            f"# Cron Job: {job_name}\n\n"
+            f"**Job ID:** {job_id}\n"
+            f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"**Status:** REFUSED\n\n"
+            "The job's prompt is pinned with `strict: true` and the pin could not be honoured, "
+            "so the agent was NOT run.\n\n"
+            f"**Reason:** {pin_exc}\n\n"
+            "Repair the pin (`~/.hermes/scripts/prompt_registry_alias.py status`) or re-pin it with "
+            "`set <job_id> <version>`, then re-run. Set `\"strict\": false` only if falling back to the "
+            "inline prompt is acceptable for this job.\n"
+        )
+        return (False, refused_doc, "", str(pin_exc)), None
     if prompt is None:
         logger.info("Job '%s': script produced no output, skipping AI call.", job_name)
         note_cron_skipped(job)

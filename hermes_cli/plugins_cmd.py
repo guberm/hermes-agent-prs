@@ -1000,6 +1000,9 @@ def _default_on(dir_path, source: str) -> bool:
 def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
                 errors: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
+    # LOCAL OVERLAY PATCH (foreign-harness-manifests): same skip set as runtime discovery.
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
+
     if not base.is_dir():
         return
     try:
@@ -1008,6 +1011,10 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         logger.warning("Skipping unreadable plugin directory %s: %s", base, exc)
         return
     for d in children:
+        if is_skipped_plugin_dir(d.name):
+            # Another agent harness' manifest dir (e.g. superpowers' .muse-plugin/.antigravity-plugin):
+            # the loader never registers it, so listing it would show plugins that do not exist.
+            continue
         try:
             if not d.is_dir() or (depth == 0 and skip_names and d.name in skip_names):
                 continue

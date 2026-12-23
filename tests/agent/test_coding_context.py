@@ -172,6 +172,14 @@ class TestProjectFacts:
         for cmd in facts["verifyCommands"]:
             assert cmd in verify_line
 
+    def test_check_rules_sync_is_a_canonical_verify_command(self, tmp_path):
+        (tmp_path / "package.json").write_text(
+            json.dumps({"scripts": {"check-rules-sync": "python3 check-rules-sync.py"}})
+        )
+        facts = cc.detect_project_facts(tmp_path)
+        assert facts.verify_commands == ["npm run check-rules-sync"]
+        assert "npm run check-rules-sync" in cc.build_coding_workspace_block(tmp_path)
+
 
 
 # ── $HOME dotfiles guard ────────────────────────────────────────────────────

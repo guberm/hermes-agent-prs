@@ -128,7 +128,10 @@ SYSTEM_PROMPT_SECTION_POSITIONS = frozenset({"after_memory"})
 DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTIONS = 32
-MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+# LOCAL OVERLAY PATCH (project-memory-prompt-budget)
+# Local overlay: project-memory adds one bounded section to a set that already fills the 8 KB
+# default; raise this so it does not silently drop project memory and other tail sections.
+MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 12_000
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
 PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
