@@ -1869,10 +1869,36 @@ _CRON_CONTINUE_RETRY_PREFIXES = (
     "interrupted_during_api_call",
 )
 # Hard cap for the nudge turn. The primary turn already ran under the inactivity
-# watchdog; the nudge must not be able to hang the worker unbounded.
+# watchdog; the nudge must not be able to hang the worker unbounded. A heavy job
+# that stopped at its iteration cap needs about as long again as the primary turn
+# took, so the cap is configurable: HERMES_CRON_CONTINUE_RETRY_TIMEOUT (env) or
+# cron.continue_retry_timeout_seconds (config); 900s default.
 _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS = 900.0
+_CRON_CONTINUE_RETRY_TIMEOUT_ENV = "HERMES_CRON_CONTINUE_RETRY_TIMEOUT"
 # The exact recovery message the interactive explainer tells the user to send.
 CRON_CONTINUE_NUDGE = "continue"
+
+
+def _cron_continue_retry_timeout_seconds() -> float:
+    """Seconds the one `continue` nudge turn may run (env > config > 900s default)."""
+    raw = cron_env_setting(_CRON_CONTINUE_RETRY_TIMEOUT_ENV).strip()
+    if not raw:
+        try:
+            raw = str(((load_config_readonly() or {}).get("cron") or {}).get(
+                "continue_retry_timeout_seconds") or "").strip()
+        except Exception:
+            raw = ""
+    if not raw:
+        return _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if not (value > 0) or value == float("inf"):
+        logger.warning("Invalid continue-retry timeout %r; using default %.0fs",
+                       raw, _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS)
+        return _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+    return value
 
 
 def _turn_exit_needs_cron_continue(result: dict) -> bool:
@@ -2028,7 +2054,9 @@ def _run_agent_with_watchdog(
                 _cron_context.run, agent.run_conversation, CRON_CONTINUE_NUDGE, task_id=task_id)
             if worker_state is not None:
                 worker_state["future"] = _retry_future
-            _retry_deadline = time.monotonic() + _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+            _retry_budget = _cron_continue_retry_timeout_seconds()
+            _retry_deadline = time.monotonic() + _retry_budget
+            _retry_deadline_hit = False
             _retry_result = None
             while True:
                 _done, _ = concurrent.futures.wait({_retry_future}, timeout=_POLL_INTERVAL)
@@ -2037,10 +2065,11 @@ def _run_agent_with_watchdog(
                     _retry_result = _retry_future.result()
                     break
                 if time.monotonic() >= _retry_deadline:
+                    _retry_deadline_hit = True
                     logger.error(
                         "Job '%s': continue-retry exceeded %.0fs — hard-interrupting and "
                         "keeping the original failed turn result",
-                        job_name, _CRON_CONTINUE_RETRY_TIMEOUT_SECONDS)
+                        job_name, _retry_budget)
                     from agent.interrupt_compat import request_hard_interrupt
                     request_hard_interrupt(
                         agent, "Cron continue-retry deadline exceeded",
@@ -2056,6 +2085,20 @@ def _run_agent_with_watchdog(
             # Abandon rather than block: a wedged nudge must not hold the worker.
             _retry_pool.shutdown(wait=False, cancel_futures=True)
         if isinstance(_retry_result, dict):
+            if _retry_deadline_hit and (
+                _retry_result.get("failed") is True or _retry_result.get("completed") is False
+            ):
+                # The deadline interrupt makes the turn report "Operation interrupted:
+                # waiting for model response (Ns elapsed)" — name the real cause in the
+                # run's recorded error instead, keeping the original stop for context.
+                _original_stop = str(
+                    result.get("turn_exit_reason") or result.get("error") or ""
+                ).strip()
+                _retry_result = dict(_retry_result)
+                _retry_result["error"] = (
+                    f"Cron continue-retry deadline exceeded after {_retry_budget:.0f}s "
+                    f"(continue turn interrupted; original stop: {_original_stop[:200]})"
+                )
             result = _retry_result
         else:
             logger.warning(

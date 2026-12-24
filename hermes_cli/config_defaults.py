@@ -1805,6 +1805,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # cron jobs as a direct external subprocess (warns once; no cgroup isolation), true
         # fails closed with the enable-linger remedy. Kanban always requires a scope.
         "require_restart_safe_scope": False,
+        # Hard cap (seconds) for the one `continue` nudge turn that recovers a cron turn
+        # stopped at its iteration budget. 900s default; heavy jobs need about a full turn
+        # again. Env: HERMES_CRON_CONTINUE_RETRY_TIMEOUT. Keep in sync with
+        # cron.scheduler._CRON_CONTINUE_RETRY_TIMEOUT_SECONDS.
+        "continue_retry_timeout_seconds": 900,
         # A job failing with the SAME error alerts once, then stays silent for this many hours
         # before one reminder ping (the run is still recorded; `hermes cron incidents` shows it).
         # A green run or a different error alerts again immediately; `hermes cron incidents ack`

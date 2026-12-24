@@ -109,6 +109,38 @@ def test_healthy_answer_is_never_nudged():
     assert result["final_response"] == "Обычный ответ"
 
 
+def test_continue_retry_timeout_reads_env(monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_CONTINUE_RETRY_TIMEOUT", "5400")
+    assert scheduler._cron_continue_retry_timeout_seconds() == 5400.0
+
+
+def test_continue_retry_timeout_reads_config(monkeypatch):
+    monkeypatch.delenv("HERMES_CRON_CONTINUE_RETRY_TIMEOUT", raising=False)
+    monkeypatch.setattr(
+        scheduler,
+        "load_config_readonly",
+        lambda: {"cron": {"continue_retry_timeout_seconds": 6000}},
+    )
+    assert scheduler._cron_continue_retry_timeout_seconds() == 6000.0
+
+
+def test_continue_retry_timeout_invalid_value_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_CONTINUE_RETRY_TIMEOUT", "not-a-number")
+    assert (
+        scheduler._cron_continue_retry_timeout_seconds()
+        == scheduler._CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+    )
+
+
+def test_continue_retry_timeout_zero_or_negative_falls_back_to_default(monkeypatch):
+    for raw in ("0", "-5"):
+        monkeypatch.setenv("HERMES_CRON_CONTINUE_RETRY_TIMEOUT", raw)
+        assert (
+            scheduler._cron_continue_retry_timeout_seconds()
+            == scheduler._CRON_CONTINUE_RETRY_TIMEOUT_SECONDS
+        )
+
+
 @pytest.mark.parametrize(
     "reason,failed,completed,final_response,expected",
     [
@@ -159,7 +191,7 @@ def test_retry_deadline_hard_interrupts_instead_of_raising_nameerror(monkeypatch
             self.interrupts.append(message)
             release.set()
 
-    monkeypatch.setattr(scheduler, "_CRON_CONTINUE_RETRY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(scheduler, "_cron_continue_retry_timeout_seconds", lambda: 0.05)
     agent = WedgedAgent()
     try:
         result = _run(agent)
@@ -167,3 +199,40 @@ def test_retry_deadline_hard_interrupts_instead_of_raising_nameerror(monkeypatch
         release.set()
     assert agent.interrupts, "deadline branch must hard-interrupt the wedged retry turn"
     assert isinstance(result, dict)
+
+
+def test_retry_deadline_error_names_the_deadline(monkeypatch):
+    """A deadline interrupt must not read as a provider stall in the run's error."""
+    import threading
+
+    release = threading.Event()
+
+    class WedgedAgent(ScriptedAgent):
+        def __init__(self):
+            super().__init__([
+                _result("max_iterations_reached(120/120)", failed=False, completed=False,
+                        final_response="[CRON_FAILURE] partial"),
+            ])
+
+        def run_conversation(self, prompt, *args, **kwargs):
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                return self._results.pop(0)
+            release.wait(30)
+            return _result(
+                "interrupted_during_api_call(cron_continue-retry_deadline)",
+                failed=True, completed=False,
+                final_response="Operation interrupted: waiting for model response (9.0s elapsed).",
+            )
+
+        def hard_interrupt(self, message=None):
+            release.set()
+
+    monkeypatch.setenv("HERMES_CRON_CONTINUE_RETRY_TIMEOUT", "0.05")
+    agent = WedgedAgent()
+    try:
+        result = _run(agent)
+    finally:
+        release.set()
+    assert "continue-retry deadline exceeded" in result["error"]
+    assert "max_iterations_reached" in result["error"]
