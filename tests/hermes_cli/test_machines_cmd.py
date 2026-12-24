@@ -121,6 +121,40 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+def test_probe_ssh_machine_falls_back_to_powershell_on_windows_shell(monkeypatch):
+    entry = {"id": "winbox", "label": "Winbox", "kind": "ssh", "host": "winbox.lan", "user": "administrator"}
+    scripts: list[str] = []
+
+    def fake_run_ssh(_binary, args, **_kw):
+        scripts.append(args[-1])
+        if len(scripts) == 1:
+            return SshResult(
+                1,
+                "",
+                "The system cannot find the path specified.\r\n"
+                "'true' is not recognized as an internal or external command,\r\n"
+                "operable program or batch file.\r\n",
+            )
+        return SshResult(
+            0,
+            "Microsoft Windows NT 10.0.14393.0\r\nAMD64\r\nCLOUD-2H697QR38\r\n\r\n",
+            "",
+        )
+
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", fake_run_ssh)
+
+    ok = probe_ssh_machine(entry)
+
+    assert ok["ok"] is True
+    assert ok["os"].startswith("Microsoft Windows NT")
+    assert ok["arch"] == "AMD64"
+    assert ok["hostname"] == "CLOUD-2H697QR38"
+    assert ok["hermes_installed"] is False
+    assert len(scripts) == 2
+    assert scripts[1].startswith("powershell -NoProfile -NonInteractive -EncodedCommand ")
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

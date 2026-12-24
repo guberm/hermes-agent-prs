@@ -6,6 +6,7 @@ enabled are available to the agent via ``device="<id>"``.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sys
@@ -36,6 +37,50 @@ _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
     "command -v hermes 2>/dev/null || true"
 )
+
+# LOCAL OVERLAY PATCH (machines-windows-probe): an SSH session on Windows lands in cmd.exe or
+# PowerShell, where the POSIX probe above fails on `uname` and `||`. The fallback is one
+# -EncodedCommand invocation (UTF-16LE base64 has no shell metacharacters, so cmd and PowerShell
+# both accept the same line) that reports the same four fields.
+_WINDOWS_PROBE_PS = (
+    "$os=[System.Environment]::OSVersion.VersionString; "
+    "$arch=$env:PROCESSOR_ARCHITECTURE; $name=$env:COMPUTERNAME; "
+    "$h=(Get-Command hermes -ErrorAction SilentlyContinue).Source; "
+    "Write-Output $os; Write-Output $arch; Write-Output $name; Write-Output $h"
+)
+_WINDOWS_PROBE_SCRIPT = (
+    "powershell -NoProfile -NonInteractive -EncodedCommand "
+    + base64.b64encode(_WINDOWS_PROBE_PS.encode("utf-16-le")).decode("ascii")
+)
+_WINDOWS_SHELL_ERROR_RE = re.compile(
+    r"not recognized as an internal or external command"
+    r"|is not a valid statement separator"
+    r"|not recognized as the name of a cmdlet"
+    r"|The system cannot find the path specified",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_windows_shell(stderr: str) -> bool:
+    """True when the remote shell rejected the POSIX probe (cmd.exe or PowerShell)."""
+    return bool(_WINDOWS_SHELL_ERROR_RE.search(stderr or ""))
+
+
+def _probe_from_lines(base: dict[str, Any], stdout: str) -> dict[str, Any]:
+    lines = [line.strip() for line in stdout.splitlines()]
+    remote_os = lines[0] if len(lines) > 0 else ""
+    arch = lines[1] if len(lines) > 1 else ""
+    hostname = lines[2] if len(lines) > 2 else ""
+    hermes_path = lines[3] if len(lines) > 3 and lines[3] else None
+    return {
+        **base,
+        "ok": True,
+        "os": remote_os,
+        "arch": arch,
+        "hostname": hostname,
+        "hermes_installed": bool(hermes_path),
+        "hermes_path": hermes_path,
+    }
 
 
 def _validate_port(port: object) -> int:
@@ -142,22 +187,17 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         kind = exc.stderr_kind if exc.stderr_kind != "unknown" else "timeout"
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint)}
     if not result.ok:
+        if _looks_like_windows_shell(result.stderr):
+            wargs = build_exec_args(endpoint, _WINDOWS_PROBE_SCRIPT, connect_timeout_s=timeout_s)
+            try:
+                wresult = run_ssh(ssh_binary, wargs, timeout_s=timeout_s + 5.0)
+            except _SshTimeout:
+                wresult = None
+            if wresult is not None and wresult.ok:
+                return _probe_from_lines(base, wresult.stdout)
         kind = classify_ssh_error(result.stderr)
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}
-    lines = [line.strip() for line in result.stdout.splitlines()]
-    remote_os = lines[0] if len(lines) > 0 else ""
-    arch = lines[1] if len(lines) > 1 else ""
-    hostname = lines[2] if len(lines) > 2 else ""
-    hermes_path = lines[3] if len(lines) > 3 and lines[3] else None
-    return {
-        **base,
-        "ok": True,
-        "os": remote_os,
-        "arch": arch,
-        "hostname": hostname,
-        "hermes_installed": bool(hermes_path),
-        "hermes_path": hermes_path,
-    }
+    return _probe_from_lines(base, result.stdout)
 
 
 def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> None:
