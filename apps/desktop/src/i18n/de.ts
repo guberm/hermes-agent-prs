@@ -30,10 +30,12 @@ import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { dePromptCache } from './de_prompt_cache'
 import { deReportExport } from './de_report_export'
+import { deReviewContext } from './de_review_context'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
+import { deVersionHistory } from './de_version_history'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -144,7 +146,7 @@ export const deOverrides = {
       reason: {
         finishSignIn: 'Schließen Sie die Anmeldung in Ihrem Browser ab.',
         reconnect: 'Verbinden Sie sich neu, damit diese App weiter funktioniert.',
-        serverError: 'Der Server hat die Verbindung abgelehnt.',
+        serverError: 'Hermes konnte keine Verbindung zu diesem Server herstellen.',
         serverNeedsAuth: 'Melden Sie sich an, damit dieser Server antworten kann.'
       }
     },
@@ -4142,6 +4144,7 @@ export const deOverrides = {
     markAllRead: 'Alle als gelesen markieren'
   },
   composer: {
+    imageAttachmentLimit: limit => `Eine Nachricht kann bis zu ${limit} Bilder enthalten. Entferne überzählige Bilder und sende sie erneut.`,
     ...portalComposerCopy.de,
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
@@ -4583,6 +4586,7 @@ export const deOverrides = {
       scopeLastTurn: 'Letzte Runde',
       pinnedTo: title => `Angeheftet an ${title}`,
       pinnedToOtherChat: 'An einen anderen Chat angeheftet',
+      ...deReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,
@@ -5289,6 +5293,7 @@ export const deOverrides = {
     largeBody: (label, size) => `${label} ist ${size}. Große Dateien brauchen beim Laden eventuell einen Moment.`,
     previewAnyway: 'Trotzdem anzeigen',
     truncated: 'Vorschau am Größenlimit gekürzt.',
+    notUtf8: 'Diese Datei ist nicht UTF-8-kodiert: Einige Zeichen lassen sich nicht anzeigen, daher ist sie hier schreibgeschützt.',
     noInlineTitle: 'Keine Inline-Vorschau',
     noInlineBody: mimeType => `${mimeType || 'Dieser Dateityp'} kann trotzdem als Kontext angehängt werden.`,
     edit: 'Bearbeiten',
@@ -5323,7 +5328,8 @@ export const deOverrides = {
       sentMessage: count => `Einträge aus dem Log (${count}) wurden zum Composer hinzugefügt`
     },
     web: dePreviewWeb,
-    reportExport: deReportExport
+    reportExport: deReportExport,
+    versionHistory: deVersionHistory
   },
   interfaceMode: {
     title: 'Oberflächenmodus',

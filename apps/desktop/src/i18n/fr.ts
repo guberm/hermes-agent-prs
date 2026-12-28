@@ -31,10 +31,12 @@ import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frPromptCache } from './fr_prompt_cache'
 import { frReportExport } from './fr_report_export'
+import { frReviewContext } from './fr_review_context'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
+import { frVersionHistory } from './fr_version_history'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -144,7 +146,7 @@ export const frOverrides = {
       reason: {
         finishSignIn: 'Terminez la connexion dans votre navigateur.',
         reconnect: 'Reconnectez-vous pour que cette application continue de fonctionner.',
-        serverError: 'Le serveur a refusé la connexion.',
+        serverError: 'Hermes n’a pas pu se connecter à ce serveur.',
         serverNeedsAuth: 'Connectez-vous pour que ce serveur puisse répondre.'
       }
     },
@@ -4148,6 +4150,7 @@ export const frOverrides = {
     markAllRead: 'Tout marquer comme lu'
   },
   composer: {
+    imageAttachmentLimit: limit => `Un message peut contenir jusqu’à ${limit} images. Retirez les images en trop et renvoyez-le.`,
     ...portalComposerCopy.fr,
     message: 'Message',
     switchingProfile: profile => `Passage à ${profile}…`,
@@ -4591,6 +4594,7 @@ export const frOverrides = {
       scopeLastTurn: 'Dernier tour',
       pinnedTo: title => `Épinglé à ${title}`,
       pinnedToOtherChat: 'Épinglé à une autre discussion',
+      ...frReviewContext,
       commit: 'Valider',
       commitAndPush: 'Valider et pousser',
       commitPlaceholder: shortcut => `Message (${shortcut} pour valider)`,
@@ -5298,6 +5302,7 @@ export const frOverrides = {
     largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
     truncated: 'Aperçu tronqué à la limite de taille.',
+    notUtf8: "Ce fichier n'est pas en UTF-8 : certains caractères ne s'affichent pas, il est donc en lecture seule ici.",
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5331,7 +5336,8 @@ export const frOverrides = {
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
     web: frPreviewWeb,
-    reportExport: frReportExport
+    reportExport: frReportExport,
+    versionHistory: frVersionHistory
   },
   interfaceMode: {
     title: 'Mode d’interface',
