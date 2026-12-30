@@ -198,6 +198,12 @@ def build_verify_on_stop_nudge(
         guidance = None
     addendum = f"\n\n{guidance}" if guidance else ""
 
+    # The interim answer is hidden; after the check the model must send the real
+    # answer again, with the verification note as one trailing sentence only.
+    reanswer = (
+        " Then send the user your complete final answer again (not just the "
+        "verification note); mention the check in at most one short trailing sentence."
+    )
     if verify_commands:
         command_instruction = (
             "Run the relevant verification command now ("
@@ -225,9 +231,8 @@ def build_verify_on_stop_nudge(
             "No canonical test/lint/build command was detected. Create a focused "
             f"temporary verification script under `{temp_dir}` using an OS-safe "
             "`tempfile` path with a `hermes-verify-` filename prefix, run it "
-            "against the changed behavior, clean it up when possible, and "
-            "summarize it explicitly as ad-hoc verification rather than suite "
-            "green."
+            "against the changed behavior, clean it up when possible, and briefly "
+            "state its result."
         )
 
     return (
@@ -235,7 +240,7 @@ def build_verify_on_stop_nudge(
         "fresh passing verification evidence yet.\n\n"
         f"Verification status: {_status_detail(status)}\n\n"
         f"Changed paths:\n{_format_changed_paths(paths)}\n\n"
-        f"{command_instruction}{run_warning} If verification is not possible, "
+        f"{command_instruction}{reanswer}{run_warning} If verification is not possible, "
         "explain the concrete blocker instead of claiming the work is fully verified."
         f"{addendum}]"
     )
