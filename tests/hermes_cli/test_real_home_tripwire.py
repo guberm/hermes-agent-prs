@@ -216,6 +216,20 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+def test_payload_manifest_probe_beside_the_checkout_is_not_hermes_state():
+    """The install asks whether a sealed payload manifest sits beside the checkout
+    (pm.environments._payload_manifest: ``<checkout>/../manifest.json``). In the default
+    in-home layout that probe is ``<home>/manifest.json``: reading it is install layout,
+    not Hermes state; writing it still counts as touching the home."""
+    from tests.home_io_guard import HomeIOGuard
+
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    guard.check(PROJECT_ROOT.parent / "manifest.json")
+    guard.check(PROJECT_ROOT.parent / "manifest.json", metadata=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "manifest.json", destructive=True)
+
+
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])
 def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
     """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the

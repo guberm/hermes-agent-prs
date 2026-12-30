@@ -48,6 +48,14 @@ _INTERPRETER_PREFIXES = tuple({
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# An install asks whether a sealed-payload manifest sits beside the checkout
+# (pm.environments._payload_manifest reads ``<checkout>/../manifest.json`` then
+# ``<checkout>/manifest.json``). In the default in-home layout that first probe is
+# <HERMES_HOME>/manifest.json - install layout, not Hermes state; reading it must not
+# count as touching the real home.
+_CHECKOUT_PAYLOAD_MANIFEST_PROBE = _normcase(
+    os.path.abspath(Path(__file__).resolve().parent.parent.parent / "manifest.json")
+)
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -97,6 +105,9 @@ class HomeIOGuard:
             # link to compare inode identity); resolving it names whatever file that fd holds,
             # which is not I/O against the home.
             if metadata and (absolute == "/proc" or absolute.startswith("/proc" + os.sep)):
+                return
+            # The payload-manifest probe beside the checkout is install layout, not state.
+            if not destructive and absolute == _CHECKOUT_PAYLOAD_MANIFEST_PROBE:
                 return
             resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
