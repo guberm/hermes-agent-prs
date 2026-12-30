@@ -118,6 +118,7 @@ _EMPTY_DIR_SWEEP_PRUNE_DIRS = frozenset({
 
 # Top-level HERMES_HOME entries guess_category() never auto-tracks: state, logs, memory,
 # sessions, config/secrets, and user project trees (test_* inside projects/ is not disposable).
+# LOCAL OVERLAY PATCH (disk-cleanup-oss-evals): oss-evals is a user project tree
 _NEVER_TRACK_TOP_LEVEL = frozenset({
     "disk-cleanup", "logs", "memories", "sessions", "config.yaml",
     "skills", "plugins", ".env", "USER.md", "MEMORY.md", "SOUL.md",
@@ -127,7 +128,7 @@ _NEVER_TRACK_TOP_LEVEL = frozenset({
     # named test_* or tmp_* (#75403, also #32164, #37721). ``workspace``, ``plans`` and ``home`` are the
     # per-profile user trees bootstrapped by ``profiles.py::_PROFILE_DIRS`` (#112859).
     "patches", "projects", "skins", "themes", "contributors",
-    "profiles", "backups", "optional-skills", "workspace", "plans", "home",
+    "profiles", "backups", "optional-skills", "workspace", "plans", "home", "oss-evals",
     # Kanban task attachments/workspaces have their own lifecycle; test_* staging files there are
     # not disposable (#114552).
     "kanban"})
