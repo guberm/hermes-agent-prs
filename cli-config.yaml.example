@@ -1135,6 +1135,12 @@ hosted_rooms:
 # It replaces dashboard.ws_orphan_reap_grace_s / startup_orphan_sweep for these
 # sessions; while it is unset, their opt-outs (0 / false) still turn it off.
 #
+# A Desktop backend that reconnects (a new backend pid for the same app
+# installation) takes a chat's active-session lease over only when the previous
+# holder published no attached client and no turn is in flight. A turn that
+# emits no progress for takeover_stale_turn_s seconds counts as hung and may be
+# preempted by the reconnecting Desktop.
+#
 # Uncomment to change the defaults shown; auto_prune: true bounds the file,
 # auto_prune: false keeps every ended session and silences the low-disk prompt.
 # sessions:
@@ -1144,6 +1150,7 @@ hosted_rooms:
 #   min_vacuum_interval_days: 30
 #   min_interval_hours: 24
 #   orphan_end_grace_s: 300
+#   takeover_stale_turn_s: 900
 #
 # Set allow_cross_profile to false (default: true) to keep this profile out of
 # cross-profile session_search, in both directions: its agent cannot read other
