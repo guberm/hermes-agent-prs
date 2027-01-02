@@ -1,6 +1,6 @@
 """The Desktop lease takeover must not read a MISSING durable turn signal as "holder idle".
 
-``session_lifecycle._holder_turn_in_flight`` gates the same-Desktop cross-process handoff on the
+``session_lifecycle._holder_turn_fresh`` gates the same-Desktop cross-process handoff on the
 durable turn marker (``tui_gateway.turn_marker``). That marker used to be written only for turns
 carrying non-empty prompt TEXT, so a holder whose turn was still running could leave NO marker and
 be superseded by a sibling backend of the same Desktop instance — two writers on one stored session.

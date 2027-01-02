@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 import os
 import subprocess
 import sys
@@ -571,15 +570,15 @@ def test_new_runtime_takes_over_detached_sibling_lease_in_same_process(
 
 
 @pytest.mark.live_system_guard_bypass
-def test_a_live_foreign_lease_is_taken_over_only_when_provably_idle(
+def test_new_runtime_never_takes_a_live_foreign_or_attached_lease(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cross-client handoff replaces "never touch a live foreign lease" (2026-10-16).
+    """A foreign holder that does not publish the Desktop participation keys keeps refusing.
 
-    What still holds: a chat whose turn is still producing progress is never taken over, whoever
-    holds its lease. What changed: an INTERACTIVE lease that is idle is taken over even while its
-    holder still has a client attached - "I walked away from this chat on one computer and want to
-    continue it on another".
+    Takeover stays between Desktop backends of the same installation that explicitly published
+    ``client_attached: false`` (see tests/tui_gateway/test_desktop_lease_handoff.py): a lease held by
+    a live foreign process with no identity, and a sibling runtime that still has a client, both keep
+    refusing.
     """
     hermes_home = Path(os.environ["HERMES_HOME"])
     ready_file, release_file = tmp_path / "ready", tmp_path / "release"
@@ -588,26 +587,20 @@ def test_a_live_foreign_lease_is_taken_over_only_when_provably_idle(
     try:
         _wait_for_child_file(child, ready_file, label="foreign lease holder")
         foreign = _runtime_record("foreign-chat", object(), running=False)
-        monkeypatch.setattr(server, "_sessions", {"f": foreign})
+        attached = _runtime_record("two-windows", object(), running=False)
+        second = _runtime_record("two-windows", object(), running=False)
+        monkeypatch.setattr(server, "_sessions", {"f": foreign, "w1": attached, "w2": second})
+        assert server._ensure_active_session_slot("w1", attached) is None
 
-        marker = hermes_home / "desktop" / "interrupted_turns.json"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        stamp = time.time()
-        marker.write_text(json.dumps({"foreign-chat": {
-            "attempts": 0, "prompt": "busy", "started_at": stamp, "progress_at": stamp,
-            "auto_continue": False, "writer_pid": child.pid,
-        }}), encoding="utf-8")
-
-        refusal = server._ensure_active_session_slot("f", foreign)
-        assert getattr(refusal, "reason", None) == SESSION_NOT_OWNED
-        assert foreign.get("active_session_lease") is None
-
-        marker.unlink()
-        assert server._ensure_active_session_slot("f", foreign) is None
-        assert foreign["active_session_lease"] is not None
-        foreign["active_session_lease"].release()
+        for sid, record in (("f", foreign), ("w2", second)):
+            refusal = server._ensure_active_session_slot(sid, record)
+            assert getattr(refusal, "reason", None) == SESSION_NOT_OWNED
+            assert record.get("active_session_lease") is None
+        assert attached["active_session_lease"] is not None and not attached["agent"].interrupted
+        attached["active_session_lease"].release()
     finally:
         _stop_child(child, release_file)
+
 
 def test_takeover_stays_within_the_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Timestamp ids collide across profiles' stores (#100029): profile B's refusal must not lift profile A's

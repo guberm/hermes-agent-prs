@@ -94,7 +94,7 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
     if not enabled or age > freshness_secs or marker["attempts"] >= max_attempts:
         # Retire exactly the stale/disabled/crash-looping marker this reader judged — a token-bearing
         # newer owner's marker for the same key (written since the read) is left alone.
-        clear_turn_marker(home, session_key, identity=marker_identity(marker))  # stale/disabled/crash-looping: a manual message continues
+        clear_turn_marker(home, session_key, identity=marker_identity(marker))  # stale/disabled/crash-looping: a manual message continues  # ty: ignore[unresolved-reference]
         return None
     if session.get("_auto_continue_scheduled"):
         return None

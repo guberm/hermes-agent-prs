@@ -180,19 +180,19 @@ def test_second_runtime_of_the_same_desktop_takes_the_chat_over(
     assert [e["lease_id"] for e in read_ledger(home)] == [lease.lease_id]
 
 
-def test_another_desktop_instance_takes_the_chat_over_when_the_holder_is_idle(
+def test_another_desktop_installation_does_not_take_the_chat_over(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A device switch mints a DIFFERENT app instance; that must not fence the same person out."""
+    """Only the app that just reconnected participates; another installation keeps refusing."""
     home = tmp_path / "home"
     key = "chat-2"
     write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_B, attached=False)])
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
 
-    assert server._ensure_active_session_slot("sid-new", session) is None
-    assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
-
+    refusal = server._ensure_active_session_slot("sid-new", session)
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
 
 def test_a_chat_handed_to_an_idle_client_is_taken_back_at_once(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
@@ -205,7 +205,7 @@ def test_a_chat_handed_to_an_idle_client_is_taken_back_at_once(
     """
     home = tmp_path / "home"
     key = "chat-stand-down"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_B, attached=False)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
     session["active_session_lease"] = ActiveSessionLease(
@@ -223,7 +223,7 @@ def test_a_holder_still_busy_keeps_the_chat_and_we_stand_down(
     """Counterpart: a holder whose turn is still progressing is not taken over; we stand down."""
     home = tmp_path / "home"
     key = "chat-stand-down-busy"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_B, attached=False)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
     write_turn_marker(home, key, foreign_pid, age=0.0)
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
@@ -237,60 +237,70 @@ def test_a_holder_still_busy_keeps_the_chat_and_we_stand_down(
     assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
 
 
-def test_a_holder_without_any_desktop_identity_is_taken_over_too(
+def test_a_holder_without_a_desktop_identity_is_not_taken_over(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The registry is per HERMES_HOME, so an identity-less holder is still the same owner."""
+    """An older build that publishes no participation keys is an unsupported writer: refuse."""
     home = tmp_path / "home"
     key = "chat-3"
     write_ledger(home, [holder_entry(key, pid=foreign_pid, surface="desktop", attached=False)])
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
 
-    assert server._ensure_active_session_slot("sid-new", session) is None
-    assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
-def test_a_tui_or_cli_holder_is_taken_over_as_well(
-    tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
+    refusal = server._ensure_active_session_slot("sid-new", session)
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
+
+@pytest.mark.parametrize("surface", ["tui", "cli"])
+def test_a_tui_or_cli_holder_is_not_taken_over(
+    tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
-    """A CLI/TUI session is just another interactive client of this owner."""
+    """A CLI/TUI session publishes neither participation key; a Desktop keeps refusing it."""
     home = tmp_path / "home"
-    key = "chat-4"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, surface="tui", attached=False)])
+    key = f"chat-4-{surface}"
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, surface=surface, instance=INSTANCE_A,
+                                     attached=False)])
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
 
-    assert server._ensure_active_session_slot("sid-new", session) is None
-    assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
+    refusal = server._ensure_active_session_slot("sid-new", session)
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
+
 @pytest.mark.parametrize("attached", [True, None])
-def test_a_live_client_on_the_holder_does_not_block_the_handoff(
+def test_a_live_client_on_the_holder_blocks_the_handoff(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch, attached: object
 ) -> None:
-    """The chat is still OPEN on the old computer — that is the case this feature exists for."""
+    """A holder that still has a client - or never said it lost it - keeps the chat."""
     home = tmp_path / "home"
-    key = "chat-5"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, attached=attached)])
+    key = f"chat-5-{attached}"
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=attached)])
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
 
-    assert server._ensure_active_session_slot("sid-new", session) is None
-    assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
-def test_a_runtime_without_a_desktop_identity_can_take_the_chat_over(
+    refusal = server._ensure_active_session_slot("sid-new", session)
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
+
+def test_a_runtime_without_a_desktop_identity_cannot_take_the_chat_over(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The claimant may be the dashboard or a CLI: the owner is the HOME, not the app instance."""
+    """A dashboard/CLI/TUI process does not participate: only a Desktop backend supersedes."""
     home = tmp_path / "home"
     key = "chat-6"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, attached=False)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
 
-    assert server._ensure_active_session_slot("sid-new", desktop_session(home, key)) is None
-    assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
+    refusal = server._ensure_active_session_slot("sid-new", desktop_session(home, key))
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["pid"] for e in read_ledger(home)] == [foreign_pid]
+
 def test_a_turn_that_is_still_progressing_keeps_the_chat(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A holder that keeps emitting progress keeps its lease: the peer's turn is not interrupted."""
     home = tmp_path / "home"
     key = "chat-9"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, attached=False)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
     write_turn_marker(home, key, foreign_pid)
     set_desktop_instance(monkeypatch, INSTANCE_A)
     session = desktop_session(home, key)
@@ -304,26 +314,26 @@ def test_a_turn_that_is_still_progressing_keeps_the_chat(
     assert server._ensure_active_session_slot("sid-new", session) is None
     assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
 
-
 def test_a_hung_turn_hands_the_chat_over(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The case "I walked away and that backend hung": no progress for the threshold -> take over."""
     home = tmp_path / "home"
     key = "chat-9b"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, attached=True)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
     write_turn_marker(home, key, foreign_pid, age=4 * 3600)  # 4h of silence, threshold is 900s
     set_desktop_instance(monkeypatch, INSTANCE_A)
 
     assert server._ensure_active_session_slot("sid-new", desktop_session(home, key)) is None
     assert [e["pid"] for e in read_ledger(home)] == [os.getpid()]
+
 def test_a_fresh_marker_written_by_anybody_blocks_the_handoff(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever wrote it, fresh progress on THIS chat means somebody is working in it."""
     home = tmp_path / "home"
     key = "chat-10"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, attached=False)])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False)])
     write_turn_marker(home, key, os.getpid())
     set_desktop_instance(monkeypatch, INSTANCE_A)
 
@@ -333,19 +343,32 @@ def test_a_fresh_marker_written_by_anybody_blocks_the_handoff(
     # ... and a marker that stopped progressing is exactly the hung case again.
     write_turn_marker(home, key, os.getpid(), age=4 * 3600)
     assert server._ensure_active_session_slot("sid-new", desktop_session(home, key)) is None
+
 def test_the_predicate_refuses_everything_it_cannot_prove_idle(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
     set_desktop_instance(monkeypatch, INSTANCE_A)
     predicate = lambda holder: server._holder_may_be_superseded(holder, home=home)
-    eligible = holder_entry("k", pid=foreign_pid, attached=True)  # a client may still be attached
+    eligible = holder_entry("k", pid=foreign_pid, instance=INSTANCE_A, attached=False)
     assert predicate(eligible) is True
 
-    # A gateway/bot delivery is never stolen by a window.
-    assert predicate(holder_entry("k", pid=foreign_pid, surface="gateway")) is False
+    # Only a participating Desktop backend supersedes: with no identity nothing is taken over.
+    monkeypatch.setattr(active_sessions, "_DESKTOP_INSTANCE_ID", "")
+    assert predicate(eligible) is False
+    set_desktop_instance(monkeypatch, INSTANCE_A)
+
+    # The holder must have published BOTH keys: its installation identity and an explicit release.
+    assert predicate(holder_entry("k", pid=foreign_pid, instance=INSTANCE_B, attached=False)) is False
+    assert predicate(holder_entry("k", pid=foreign_pid, attached=False)) is False
+    assert predicate(holder_entry("k", pid=foreign_pid, instance=INSTANCE_A, attached=True)) is False
+    assert predicate(holder_entry("k", pid=foreign_pid, instance=INSTANCE_A)) is False
+    # ... and be a Desktop lease: CLI/TUI/gateway holders keep today's refusal.
+    for surface in ("cli", "tui", "gateway"):
+        assert predicate(holder_entry("k", pid=foreign_pid, surface=surface, instance=INSTANCE_A,
+                                      attached=False)) is False
     # Our own pid is the in-process takeover's decision, never this one's.
-    assert predicate(holder_entry("k", pid=os.getpid())) is False
+    assert predicate(holder_entry("k", pid=os.getpid(), instance=INSTANCE_A, attached=False)) is False
     # A holder whose pid is not even readable is never superseded.
     assert predicate({**eligible, "pid": "not-a-pid"}) is False
     # Fresh progress on the chat refuses; silence past the threshold allows.
@@ -353,6 +376,7 @@ def test_the_predicate_refuses_everything_it_cannot_prove_idle(
     assert predicate(eligible) is False
     write_turn_marker(home, "k", foreign_pid, age=4 * 3600)
     assert predicate(eligible) is True
+
 def test_lease_metadata_keeps_the_historical_shape_for_existing_consumers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -475,30 +499,26 @@ def test_a_superseded_tui_or_cli_never_serves_its_stale_lease(
     assert [e["lease_id"] for e in read_ledger(home)] == ["desktop-lease-2"], "the holder's row is untouched"
 
 
-def test_a_superseded_tui_takes_the_chat_back_once_the_desktop_is_idle(
+def test_a_superseded_tui_stands_down_and_does_not_supersede(
     tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The other half of D1: an IDLE holder hands the chat back, with a FRESH lease id.
+    """A TUI does not participate in the Desktop handoff: it refuses instead of taking over.
 
-    Same rule as the Desktop handback: the registry must prove the current holder is idle. Serving
-    the old token instead would be a second writer; refusing forever would fence the user out of
-    the window they are typing in.
+    The holder here is an idle Desktop of the SAME installation with its client released, i.e. the
+    exact holder a Desktop backend would supersede - but a TUI publishes no participation keys, so
+    it may not replace one (and a TUI-held lease could not be handed back afterwards).
     """
     home = tmp_path / "home"
     key = "chat-d1-idle"
-    write_ledger(home, [holder_entry(key, pid=foreign_pid, surface="desktop", instance=INSTANCE_B,
-                                     attached=True, lease_id="desktop-lease-2")])
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, surface="desktop", instance=INSTANCE_A,
+                                     attached=False, lease_id="desktop-lease-2")])
     pin_turn_isolation(monkeypatch, False)  # no marker: the Desktop's turn concluded
     session = leased_session(home, key, surface="tui")
 
-    assert server._ensure_active_session_slot("sid-tui-late", session) is None
+    refusal = server._ensure_active_session_slot("sid-tui-late", session)
 
-    lease = session["active_session_lease"]
-    assert lease.lease_id != "tui-lease-1", "a fresh claim, never the superseded token"
-    entry, = read_ledger(home)
-    assert entry["lease_id"] == lease.lease_id and entry["pid"] == os.getpid()
-    lease.release()
-
+    assert refusal is not None and refusal.reason == SESSION_NOT_OWNED
+    assert [e["lease_id"] for e in read_ledger(home)] == ["desktop-lease-2"]
 
 def test_a_tui_whose_registry_row_vanished_reclaims_instead_of_serving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -601,3 +621,104 @@ def test_a_released_token_keeps_its_existing_path(tmp_path: Path, monkeypatch: p
     assert server._ensure_active_session_slot("sid-released", session) is None
     assert session["active_session_lease"] is held
     assert not (home / "runtime").exists()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Off-turn transcript writers (rewind, compress, model switch) and the busy publication that admission
+# owns: a replaced lease must fence the old runtime's writes, and a turn's marker is on disk under the
+# registry lock BEFORE the turn thread exists.
+# ---------------------------------------------------------------------------------------------------
+
+
+def test_an_off_turn_writer_refuses_a_lease_another_client_replaced(
+    tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Desktop handoff the superseded runtime's rewind/compress must not write the transcript."""
+    from tui_gateway.session_lifecycle import SessionNotOwned
+
+    home = tmp_path / "home"
+    key = "chat-offturn-taken"
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_B, attached=True,
+                                     lease_id="desktop-lease-2")])
+    session = leased_session(home, key, surface="desktop", lease_id="our-replaced-lease")
+
+    with pytest.raises(SessionNotOwned) as exc:
+        server._require_transcript_owner(session)
+
+    assert exc.value.reason == SESSION_NOT_OWNED
+    assert "active_session_lease" not in session, "the stale token is dropped so the next turn re-claims"
+    assert [e["lease_id"] for e in read_ledger(home)] == ["desktop-lease-2"], "the new owner's row is untouched"
+
+
+def test_an_off_turn_writer_still_writes_under_a_current_lease(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    key = "chat-offturn-current"
+    session = leased_session(home, key, surface="desktop", lease_id="still-ours")
+    write_ledger(home, [holder_entry(key, pid=os.getpid(), surface="desktop", instance=INSTANCE_A,
+                                     attached=True, lease_id="still-ours")])
+    session["last_active"] = 0.0
+
+    server._require_transcript_owner(session)
+
+    assert session["active_session_lease"].lease_id == "still-ours"
+    assert session["last_active"] > 0.0
+
+
+def test_busy_publication_runs_only_while_the_lease_is_still_the_registrys_entry(
+    tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The admission marker is written under the registry lock; a superseded lease publishes nothing."""
+    home = tmp_path / "home"
+    key = "chat-busy-publish"
+    set_desktop_instance(monkeypatch, INSTANCE_A)
+    lease, message = server._claim_active_session_slot(
+        key, live_session_id="sid-pub", surface="desktop", profile_home=home)
+    assert lease is not None and message is None
+    calls: list[str] = []
+
+    ok, value = active_sessions.publish_lease_busy(lease, lambda: calls.append("ran") or "once")
+    assert ok is True and value == "once" and calls == ["ran"]
+
+    # A peer of the same installation replaced the row: this token is no longer the registry's entry.
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False,
+                                     lease_id="peer-lease")])
+    ok, value = active_sessions.publish_lease_busy(lease, lambda: calls.append("late") or "twice")
+    assert ok is False and value is None
+    assert calls == ["ran"], "nothing may be published under a lease the registry no longer holds"
+    assert [e["lease_id"] for e in read_ledger(home)] == ["peer-lease"]
+
+
+def test_admitted_turn_marker_is_published_against_the_lease(
+    tmp_path: Path, foreign_pid: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_publish_admitted_turn_marker`` writes the durable busy marker only for a lease still ours."""
+    from tui_gateway import prompt_turn
+    from tui_gateway.turn_marker import read_turn_marker_entry, record_turn_start
+
+    home = tmp_path / "home"
+    key = "chat-admitted-marker"
+    set_desktop_instance(monkeypatch, INSTANCE_A)
+    lease, message = server._claim_active_session_slot(
+        key, live_session_id="sid-admit", surface="desktop", profile_home=home)
+    assert lease is not None and message is None
+    session = desktop_session(home, key)
+    session["active_session_lease"] = lease
+    monkeypatch.setattr(prompt_turn, "_session_home", lambda s: Path(s["profile_home"]), raising=False)
+    monkeypatch.setattr(prompt_turn, "record_turn_start", record_turn_start, raising=False)
+
+    published = prompt_turn._publish_admitted_turn_marker(
+        session, "hello", auto_continue=True, notification_category=None)
+
+    assert published is not None
+    pair = published
+    marker_key, turn_token = pair
+    assert marker_key == key and turn_token
+    entry = read_turn_marker_entry(home, key)
+    assert isinstance(entry, dict) and entry["prompt"] == "hello" and entry["turn_token"] == turn_token
+
+    # Another client replaced the lease: publication refuses instead of marking a turn on a dead lease.
+    write_ledger(home, [holder_entry(key, pid=foreign_pid, instance=INSTANCE_A, attached=False,
+                                     lease_id="peer-lease")])
+    assert prompt_turn._publish_admitted_turn_marker(
+        session, "second", auto_continue=True, notification_category=None) is None
+    assert read_turn_marker_entry(home, key)["prompt"] == "hello", "the refused turn overwrote nothing"

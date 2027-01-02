@@ -70,10 +70,11 @@ def _notify_session_boundary(
 
 _SESSION_OWNERSHIP_UNAVAILABLE = "Hermes could not safely reserve this session. Try again."
 _AUTOMATIC_SESSION_END_REASONS = frozenset({"ws_orphan_reap", "ws_disconnect", "idle_timeout", "lru_evict", "tui_shutdown"})
-# Surfaces that are an interactive client of the human who owns this home. A lease held by anything
-# else (a gateway/bot delivery, cron) is never taken over by a window: that would cut a live
-# delivery away from the platform that is waiting for it.
-_INTERACTIVE_SURFACES = frozenset({"desktop", "cli", "tui"})
+# Surface whose lease may take part in the automatic Desktop reconnect handoff (see
+# ``_holder_may_be_superseded``). Everything else - a gateway/bot delivery, cron, a classic CLI or
+# TUI session - keeps today's refusal: those writers publish neither the attachment marker nor the
+# gateway's durable turn marker, so a registry that shows them silent cannot prove them idle.
+_PARTICIPATING_HANDOFF_SURFACE = "desktop"
 
 
 def _desktop_instance_id() -> str:
@@ -86,7 +87,7 @@ def _desktop_instance_id() -> str:
         from hermes_cli.active_sessions import desktop_instance_id
         return desktop_instance_id()
     except Exception:
-        logger.debug("Desktop instance identity unavailable", exc_info=True)
+        logger.debug("Desktop instance identity unavailable", exc_info=True)  # ty: ignore[unresolved-reference]
         return ""
 
 
@@ -101,7 +102,7 @@ def _lease_metadata(live_session_id: str, *, client_attached: bool | None = None
       stays open. Every claim and transfer writes it through here.
     * A Desktop app-instance identity plus whether that instance still holds a live client
       transport for this chat, so a NEW backend of the SAME Desktop can take the chat over after
-      a reconnect (see ``_same_desktop_holder_may_be_superseded``). Those keys are additive and
+      a reconnect (see ``_holder_may_be_superseded``). Those keys are additive and
       conditional: a non-Desktop runtime keeps exactly the historical shape.
     """
     from hermes_cli.active_sessions import AUTHORITY_LEASE_KEY
@@ -117,7 +118,7 @@ def _lease_metadata(live_session_id: str, *, client_attached: bool | None = None
 
 def _claim_active_session_slot(
     session_key: str, *, live_session_id: str, surface: str = "tui", profile_home: str | Path | None = None,
-    supersede: Callable[[dict], bool] | None = None,
+    supersede: Callable[[dict], bool] | None = None,  # ty: ignore[unresolved-reference]
 ) -> tuple[Any, str | None]:
     try:
         from hermes_cli.active_sessions import try_acquire_active_session
@@ -174,12 +175,12 @@ def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
     do NOT claim: tile paints, reconnect-resumes and abandoned drafts would hold invisible slots (no DB row)
     that starve the messaging gateway sharing the cap. Anything holding a slot must be user-visible. An
     inert borrowed token (see _install_borrowed_lease) also lands here: present = slot held upstream.
-    A runtime whose cached token is no longer the registry's entry — any surface: a Desktop, TUI or CLI
-    lease can be superseded by another client of this home — re-checks the registry and immediately
-    retries a cross-process takeover if the current interactive holder is provably idle; otherwise it
-    stands down. A registry that cannot be read refuses instead of assuming the token is ours. A bare
-    claim refusal then tries the in-process detached-sibling takeover and cross-process handoff, never
-    serving a second writer under a stale token."""
+    A runtime whose cached token is no longer the registry's entry re-checks the registry: it retries
+    the cross-process Desktop handoff (``_holder_may_be_superseded``: same installation, client
+    released, no turn in flight) once, and otherwise stands down. A registry that cannot be read
+    refuses instead of assuming the token is ours. A bare claim refusal then tries the in-process
+    detached-sibling takeover and the same cross-process handoff, never serving a second writer
+    under a stale token."""
     if (canonical := _canonical_ledger_refusal(session)) is not None:
         return canonical
     if (held := session.get("active_session_lease")) is not None:
@@ -188,7 +189,7 @@ def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
         if (current := _cached_lease_is_current(held)) is None:
             # "Cannot read the registry" is NOT proof this token is still ours, and guessing is how a
             # second writer gets in. Refuse; the row of whoever holds the chat now stays untouched.
-            logger.warning("Session %s: cannot verify cached lease %s against the active-session "
+            logger.warning("Session %s: cannot verify cached lease %s against the active-session "  # ty: ignore[unresolved-reference]
                            "registry; refusing the turn", sid, getattr(held, "lease_id", ""))
             return _ownership_unavailable_refusal()
         if current:
@@ -209,26 +210,8 @@ def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
         # still stands us down below.
         if _take_over_cross_runtime_lease(sid, session, stale_key):
             return None
-        logger.info("Session %s: another client of this home owns the chat now; standing down", sid)
-        try:
-            from hermes_cli.active_sessions import (
-                active_session_registry_snapshot, session_already_owned_message,
-            )
-            owner = next((e for e in active_session_registry_snapshot(
-                registry_home=session.get("profile_home"))
-                if str(e.get("session_id") or "") == stale_key), None)
-        except Exception:
-            logger.debug("cannot read the current owner of %s", stale_key, exc_info=True)
-            owner = None
-        if owner is None:
-            return _SESSION_OWNERSHIP_UNAVAILABLE
-        message = session_already_owned_message(stale_key, owner)
-        try:
-            from hermes_cli.active_sessions import ActiveSessionRefusal, SESSION_NOT_OWNED
-            return ActiveSessionRefusal(message, SESSION_NOT_OWNED)
-        except Exception:
-            logger.debug("cannot build a typed refusal for %s", stale_key, exc_info=True)
-            return message
+        logger.info("Session %s: another client of this home owns the chat now; standing down", sid)  # ty: ignore[unresolved-reference]
+        return _stale_lease_refusal(session, stale_key)
     key = str(session.get("session_key") or "")
     lease, limit_message = _claim_active_session_slot(
         key, live_session_id=sid, surface=_session_source(session), profile_home=session.get("profile_home"))
@@ -333,10 +316,23 @@ class SessionNotOwned(RuntimeError):
 
 def _require_transcript_owner(session: dict) -> None:
     """Gate for every off-turn writer of this record's transcript (rewind, model-switch marker, manual compress),
-    under ``history_lock``: re-claim an idle-released lease or raise ``SessionNotOwned``. A write counts as activity,
-    so the idle reaper cannot release the lease again before the writer finishes."""
+    under ``history_lock``: re-claim an idle-released lease, refuse a cached lease the registry no longer holds
+    (a Desktop handoff replaced it under a new id, so the transcript now belongs to the new owner), or raise
+    ``SessionNotOwned``. A write counts as activity, so the idle reaper cannot release the lease again before
+    the writer finishes."""
     if (refusal := _reclaim_idle_released_lease(session)) is not None:
         raise SessionNotOwned(refusal)
+    held = session.get("active_session_lease")
+    if held is not None and _lease_claims_registry_entry(held):
+        current = _cached_lease_is_current(held)
+        if current is None:
+            raise SessionNotOwned(_ownership_unavailable_refusal())
+        if not current:
+            # Another client of this desktop took the chat over: our token can no longer release the
+            # lease, and writing this record's transcript would make us the second writer.
+            session.pop("active_session_lease", None)
+            session.pop("_lease_client_attached", None)
+            raise SessionNotOwned(_stale_lease_refusal(session, str(session.get("session_key") or "")))
     session["last_active"] = time.time()
 
 
@@ -437,9 +433,9 @@ def _holder_turns_may_run_isolated() -> bool:
     the flag from being read as off reports "may be isolated".
     """
     try:
-        return bool((_load_dashboard_process_isolation_config() or {}).get("turn_isolation"))
+        return bool((_load_dashboard_process_isolation_config() or {}).get("turn_isolation"))  # ty: ignore[unresolved-reference]
     except Exception:
-        logger.debug("cannot resolve dashboard.turn_isolation; assuming isolated turns", exc_info=True)
+        logger.debug("cannot resolve dashboard.turn_isolation; assuming isolated turns", exc_info=True)  # ty: ignore[unresolved-reference]
         return True
 
 
@@ -451,7 +447,9 @@ def _takeover_stale_after() -> float:
     ``sessions.takeover_stale_turn_s`` overrides the 900s default; anything unreadable keeps it.
     """
     try:
-        configured = ((_load_cfg() or {}).get("sessions") or {}).get("takeover_stale_turn_s")
+        configured = ((_load_cfg() or {}).get("sessions") or {}).get("takeover_stale_turn_s")  # ty: ignore[unresolved-reference]
+        if configured is None:
+            return 900.0
         seconds = float(configured)
         return seconds if seconds > 0 else 900.0
     except (TypeError, ValueError, AttributeError):
@@ -472,10 +470,10 @@ def _holder_turn_fresh(holder: dict, home) -> bool:
         return True
     try:
         from tui_gateway.turn_marker import read_turn_marker_entry, turn_marker_stale
-        entry = read_turn_marker_entry(Path(home) if home else Path(get_hermes_home()), key)
+        entry = read_turn_marker_entry(Path(home) if home else Path(get_hermes_home()), key)  # ty: ignore[unresolved-reference]
     except Exception:
         # MarkerUnreadable included: "cannot read" is not proof of idleness.
-        logger.debug("cannot judge the turn marker for %s; treating it as fresh", key, exc_info=True)
+        logger.debug("cannot judge the turn marker for %s; treating it as fresh", key, exc_info=True)  # ty: ignore[unresolved-reference]
         return True
     if not isinstance(entry, dict):
         # No recorded turn: idle — unless this holder's profile can run its turn in a compute-host
@@ -486,55 +484,75 @@ def _holder_turn_fresh(holder: dict, home) -> bool:
         if marker_writer_state(entry) == "dead":
             return False  # a dead writer cannot keep making progress
     except Exception:
-        logger.debug("cannot read the writer state for %s; treating it as fresh", key, exc_info=True)
+        logger.debug("cannot read the writer state for %s; treating it as fresh", key, exc_info=True)  # ty: ignore[unresolved-reference]
         return True
     try:
         return not turn_marker_stale(entry, stale_after=_takeover_stale_after())
     except Exception:
-        logger.debug("cannot judge marker staleness for %s; treating it as fresh", key, exc_info=True)
+        logger.debug("cannot judge marker staleness for %s; treating it as fresh", key, exc_info=True)  # ty: ignore[unresolved-reference]
         return True
 
 def _holder_may_be_superseded(holder: dict, *, home=None) -> bool:
-    """May THIS runtime take ``holder``'s chat over because the same person moved clients?
+    """May THIS Desktop backend take ``holder``'s chat over because the same app reconnected?
 
-    Every lease in one registry belongs to one HERMES_HOME, so every holder here is the same owner:
-    the Desktop app on another computer, the web/Android dashboard and a CLI/TUI session all share
-    this file. The question is therefore NOT "is the holder my app instance" — an app instance is
-    minted per connection, so a device switch can never match — but "does the registry prove nobody
-    is working there".
+    Automatic handoff is between Desktop backends of the SAME installation that opt in through the
+    participation keys a Desktop lease carries: the 32-hex app-instance identity
+    (``desktop_instance_id``) and an EXPLICIT ``client_attached: false`` (the holder itself says
+    its client transport is gone). Every other writer keeps today's refusal, fail closed:
 
-    Allowed: no recorded turn, or a turn whose progress went stale (hung). Refused: a turn that is
-    still emitting progress, an unreadable or unjudgeable marker, our own pid, and a surface that is
-    not an interactive client of this owner (a gateway/bot lease must never be stolen by a window).
-    Unknown always refuses.
+    * a holder that is not a Desktop lease or never published those keys - a classic CLI or TUI
+      session, a gateway/bot lease, an older build - because such a writer publishes neither the
+      attachment marker nor the gateway's durable turn marker, so its silence proves nothing and
+      replacing it would leave two live writers on one session. The same applies to the caller:
+      a runtime with no Desktop identity never supersedes;
+    * a DIFFERENT Desktop installation (a device switch): it is not the app that just reconnected
+      and may still be open on the other computer;
+    * our own pid (the in-process takeover owns that decision), an unreadable pid, a holder that
+      still has a live client (``client_attached`` true, or never said), a turn that is still
+      progressing, and a marker this build cannot read or judge.
     """
+    caller_instance = _desktop_instance_id().strip().lower()
+    if not caller_instance:
+        return False  # only a participating Desktop backend supersedes
     try:
         holder_pid = int(holder.get("pid") or 0)
     except (TypeError, ValueError):
         return False
-    if holder_pid <= 0 or holder_pid == os.getpid():
+    if holder_pid <= 0 or holder_pid == os.getpid():  # ty: ignore[unresolved-reference]
         return False  # an unreadable pid, or our own (the in-process takeover owns that decision)
-    if str(holder.get("surface") or "").strip().lower() not in _INTERACTIVE_SURFACES:
+    if str(holder.get("surface") or "").strip().lower() != _PARTICIPATING_HANDOFF_SURFACE:
         return False
+    try:
+        from hermes_cli.active_sessions import DESKTOP_INSTANCE_METADATA_KEY, lease_client_attached
+    except Exception:
+        logger.debug("active-session participation helpers unavailable", exc_info=True)  # ty: ignore[unresolved-reference]
+        return False
+    holder_instance = str((holder.get("metadata") or {}).get(DESKTOP_INSTANCE_METADATA_KEY) or "")
+    if holder_instance.strip().lower() != caller_instance:
+        return False
+    if lease_client_attached(holder) is not False:
+        return False  # a live client, or no explicit release: no proof the holder is gone
     return not _holder_turn_fresh(holder, home)
 
 def _take_over_cross_runtime_lease(sid: str, session: dict, key: str) -> bool:
-    """Re-claim ``key`` replacing a lease held by ANOTHER runtime of this same HERMES_HOME.
+    """Re-claim ``key`` replacing a lease held by ANOTHER Desktop backend of this same installation.
 
     Cross-process sibling of ``_take_over_detached_runtime_lease``: there is no session record to
     inspect and no way to reach the peer's turn from here, so eligibility rests entirely on what the
-    registry proves (``_holder_may_be_superseded``) and the handoff is one atomic registry write
-    under the file lock that just proved the holder alive. The claim carries a NEW lease id, so the
-    superseded runtime's own release can never drop this one.
+    registry proves (``_holder_may_be_superseded``: same installation, holder published its client
+    is gone, no turn in flight) and the handoff is one atomic registry write under the file lock
+    that just proved the holder alive. Any other holder - a classic CLI or TUI session, a gateway
+    lease, another installation, a holder that still has a client - keeps refusing. The claim
+    carries a NEW lease id, so the superseded runtime's own release can never drop this one.
     """
     home = session.get("profile_home")
     lease, limit_message = _claim_active_session_slot(
-        key, live_session_id=sid, surface=_session_source(session), profile_home=home,
+        key, live_session_id=sid, surface=_session_source(session), profile_home=home,  # ty: ignore[unresolved-reference]
         supersede=lambda holder: _holder_may_be_superseded(holder, home=home))
     if limit_message is not None:
         return False
     _attach_lease(session, lease)
-    logger.info("Session %s took over lease for %s from another client of this home", sid, key)
+    logger.info("Session %s took over lease for %s from another client of this home", sid, key)  # ty: ignore[unresolved-reference]
     return True
 
 def _lease_claims_registry_entry(lease) -> bool:
@@ -552,11 +570,11 @@ def _cached_lease_is_current(lease) -> bool | None:
     """True when the registry still holds ``lease``; False when another client replaced or dropped it;
     None when that cannot be read (the caller fails CLOSED).
 
-    Surface-agnostic on purpose: every lease in one registry belongs to one HERMES_HOME, and any
-    interactive holder can be superseded (``_holder_may_be_superseded``), so the registry — not the
-    ``desktop``/``tui``/``cli`` label cached in this process — decides who owns the chat. The
-    superseding entry carries a NEW lease id, which makes this stale token's ``release()`` a no-op
-    and serving a turn under it a second writer.
+    Surface-agnostic on purpose: every lease in one registry belongs to one HERMES_HOME, and a
+    Desktop handoff can replace any holder that published the participation keys, so the registry
+    - not the ``desktop``/``tui``/``cli`` label cached in this process - decides who owns the chat.
+    The superseding entry carries a NEW lease id, which makes this stale token's ``release()`` a
+    no-op and serving a turn under it a second writer.
 
     A token that cannot name its lease id is not a registry row at all (a borrowed or stub token),
     so it has no entry to have been superseded: nothing to verify, and refusing here would fail a
@@ -568,7 +586,7 @@ def _cached_lease_is_current(lease) -> bool | None:
         from hermes_cli.active_sessions import active_session_lease_is_current
         return active_session_lease_is_current(lease)
     except Exception:
-        logger.debug("Cannot verify cached active session lease %s",
+        logger.debug("Cannot verify cached active session lease %s",  # ty: ignore[unresolved-reference]
                      getattr(lease, "lease_id", ""), exc_info=True)
         return None
 
@@ -577,6 +595,29 @@ def _ownership_unavailable_refusal():
     """Typed fail-closed refusal for a cached lease this runtime cannot prove is still its own row."""
     from hermes_cli.active_sessions import ActiveSessionRefusal, SESSION_COORDINATION_UNAVAILABLE
     return ActiveSessionRefusal(_SESSION_OWNERSHIP_UNAVAILABLE, SESSION_COORDINATION_UNAVAILABLE)
+
+
+def _stale_lease_refusal(session: dict, key: str):
+    """Typed refusal for a cached lease the registry no longer holds: it name-checks the client that owns it now."""
+    try:
+        from hermes_cli.active_sessions import (
+            active_session_registry_snapshot, session_already_owned_message,
+        )
+        owner = next((e for e in active_session_registry_snapshot(
+            registry_home=session.get("profile_home"))
+            if str(e.get("session_id") or "") == key), None)
+    except Exception:
+        logger.debug("cannot read the current owner of %s", key, exc_info=True)  # ty: ignore[unresolved-reference]
+        owner = None
+    if owner is None:
+        return _SESSION_OWNERSHIP_UNAVAILABLE
+    message = session_already_owned_message(key, owner)
+    try:
+        from hermes_cli.active_sessions import ActiveSessionRefusal, SESSION_NOT_OWNED
+        return ActiveSessionRefusal(message, SESSION_NOT_OWNED)
+    except Exception:
+        logger.debug("cannot build a typed refusal for %s", key, exc_info=True)  # ty: ignore[unresolved-reference]
+        return message
 
 
 def _sync_lease_client_attachment(session: dict | None, attached: bool) -> None:
@@ -588,7 +629,7 @@ def _sync_lease_client_attachment(session: dict | None, attached: bool) -> None:
     """
     if not session or not _desktop_instance_id():
         return
-    if str(_session_source(session) or "").strip().lower() != "desktop":
+    if str(_session_source(session) or "").strip().lower() != "desktop":  # ty: ignore[unresolved-reference]
         return
     lease = session.get("active_session_lease")
     if lease is None or not getattr(lease, "enabled", False) or getattr(lease, "released", False):
@@ -599,8 +640,8 @@ def _sync_lease_client_attachment(session: dict | None, attached: bool) -> None:
         # fence a holder that HAS a live client on its next turn (a sibling then supersedes it and
         # the user gets SESSION_NOT_OWNED back). Attach/detach serialize on _session_transport_lock
         # (a leaf lock), so the live transport wins: re-check at write time.
-        with _session_transport_lock:
-            if _session_has_live_transport(session):
+        with _session_transport_lock:  # ty: ignore[unresolved-reference]
+            if _session_has_live_transport(session):  # ty: ignore[unresolved-reference]
                 attached = True
     if session.get("_lease_client_attached") is attached:
         return
@@ -609,7 +650,7 @@ def _sync_lease_client_attachment(session: dict | None, attached: bool) -> None:
         if mark_active_session_client_attachment(lease, attached=attached):
             session["_lease_client_attached"] = attached
     except Exception:
-        logger.debug("Failed to publish the client-attachment marker for %s",
+        logger.debug("Failed to publish the client-attachment marker for %s",  # ty: ignore[unresolved-reference]
                      session.get("session_key"), exc_info=True)
 
 

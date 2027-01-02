@@ -122,13 +122,15 @@ PER_SESSION_EXCLUSIVE_SUBMIT = True
 
 
 # ── Desktop app-instance identity ─────────────────────────────────────────────
-# One Desktop app instance (one Electron installation) is named by the 32-hex
-# ``ownershipId`` its backend already carries on the argv:
-# ``--ssh-session-token-file <home>/.hermes/desktop-ssh/<ownershipId>/<nonce>.token``.
-# Leases record it so a NEW backend of the SAME Desktop instance can take over a chat its
-# predecessor still leases — the Desktop dials a fresh ``serve --isolated`` child per
-# connection, so a reconnect is always a different pid. A different Desktop instance, a
-# foreign pid, another profile or a holder that still has a live client keeps refusing.
+# One Desktop app installation is named by the 32-hex ``ownershipId`` its backend already
+# carries on the argv: ``--ssh-session-token-file
+# <home>/.hermes/desktop-ssh/<ownershipId>/<nonce>.token``. Leases record it so a NEW backend
+# of the SAME Desktop installation can take over a chat its predecessor still leases — the
+# Desktop dials a fresh ``serve --isolated`` child per connection, so a reconnect is always a
+# different pid. Only a holder that published this identity AND an explicit
+# ``client_attached: false`` participates; a different installation, a foreign pid, another
+# profile, a surface that does not publish those keys (CLI, TUI, an older build) or a holder
+# that still has a live client keeps refusing.
 _DESKTOP_INSTANCE_ID: str = ""
 _DESKTOP_INSTANCE_ID_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -690,7 +692,7 @@ def try_acquire_active_session(
     ``supersede`` is an optional predicate over the CURRENT holder's registry entry; when it
     returns True the holder's entry is REPLACED by this caller's (new lease id, this pid)
     instead of refusing. It is how a Desktop backend re-dials a chat its own predecessor still
-    leases (see ``tui_gateway.session_lifecycle._same_desktop_holder_may_be_superseded``); the
+    leases (see ``tui_gateway.session_lifecycle._holder_may_be_superseded``); the
     decision is made under the same file lock that just proved the holder alive, so it can
     never forget a live owner. The fresh lease id matters: the superseded runtime still holds
     its old token and releases it on its own finalize, and a release must never drop a lease
@@ -794,7 +796,7 @@ def mark_active_session_client_attachment(lease: ActiveSessionLease, *, attached
     """Publish whether ``lease``'s runtime still holds a LIVE client transport for its chat.
 
     A peer runtime of the same Desktop instance may take the lease over only while the holder has
-    no client for the chat (``tui_gateway.session_lifecycle._same_desktop_holder_may_be_superseded``),
+    no client for the chat (``tui_gateway.session_lifecycle._holder_may_be_superseded``),
     and only the holder can answer that — so the holder keeps the answer in its own registry entry.
     Returns True when the entry was found and rewritten; False when it is gone (the lease was
     superseded, or already released) or the registry could not be read.
@@ -859,6 +861,41 @@ def active_session_lease_is_current(lease: ActiveSessionLease) -> Optional[bool]
         return None
     lease_id = str(lease.lease_id)
     return any(str(entry.get("lease_id") or "") == lease_id for entry in loaded[1])
+
+
+def publish_lease_busy(lease: ActiveSessionLease, publish: Callable[[], Any]) -> tuple[bool, Any]:
+    """Run ``publish`` while holding the registry lock, iff ``lease`` is still the registry's entry.
+
+    Returns ``(True, value)`` when the row still carries this lease id and ``publish`` ran, and
+    ``(False, None)`` when another client replaced or dropped the lease (or the registry could
+    not be read). A turn's "busy" marker is published through here at ADMISSION, so it is
+    linearized with the handoff itself: ``try_acquire_active_session`` evaluates its ``supersede``
+    predicate under this same lock, so a peer either sees the marker this call wrote, or it
+    replaced the row first and this call reports False and the caller stands down. Without that,
+    a turn admitted but not yet marked reads as "no turn in flight" and can be superseded.
+
+    The registry lock is held while ``publish`` runs: keep it to the marker write itself (no
+    session locks inside, no network). A lease with no row of its own (an inert borrowed token)
+    never matches here; its caller falls back to an unguarded publish.
+    """
+    if not getattr(lease, "lease_id", ""):
+        return False, None
+    state_path, lock_path = _lease_paths(lease)
+    try:
+        with _FileLock(lock_path):
+            loaded = _read_live_entries(
+                state_path, track_liveness=lease.track_liveness,
+                warn="Active-session registry is unavailable; cannot publish a turn start",
+                target_session_id=lease.session_id,
+            )
+            if loaded is None:
+                return False, None
+            if not any(str(entry.get("lease_id") or "") == str(lease.lease_id) for entry in loaded[1]):
+                return False, None
+            return True, publish()
+    except Exception:
+        logger.debug("Could not publish under active session lease %s", lease.lease_id, exc_info=True)
+        return False, None
 
 
 def release_active_session(lease: ActiveSessionLease) -> None:

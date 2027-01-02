@@ -322,7 +322,7 @@ def _record_turn_marker(session: dict, text: Any, *, auto_continue: bool = True,
     Every turn that can run records a marker, BLANK prompt text included: a turn with no text (an
     attachment-only composer send, a raw RPC client) still runs, and the same marker is what proves
     "a turn is in flight" to a sibling Desktop backend's lease takeover
-    (``session_lifecycle._holder_turn_in_flight``). ``read_turn_marker`` keeps its non-empty-prompt
+    (``session_lifecycle._holder_turn_fresh``). ``read_turn_marker`` keeps its non-empty-prompt
     contract, so a blank marker is never auto-continued.
     """
     marker_home = _session_home(session)
@@ -346,6 +346,55 @@ def _record_turn_marker(session: dict, text: Any, *, auto_continue: bool = True,
     if marker_cancelled:
         clear_turn_marker(marker_home, marker_key, identity={"turn_token": marker_token})
     return marker_key
+
+
+def _publish_admitted_turn_marker(session: dict, text: Any, *, auto_continue: bool,
+                                  notification_category: str | None) -> tuple[str, str] | None:
+    """Record the durable busy marker AT ADMISSION, before the worker thread exists.
+
+    ``session_lifecycle._holder_may_be_superseded`` reads this marker to decide whether the lease
+    holder has a turn in flight, so the marker is published as part of admission rather than later
+    in the turn thread. It is written under the active-session registry lock
+    (``active_sessions.publish_lease_busy``) - the same lock the handoff evaluates its supersede
+    predicate under - and only while this runtime's lease is still the registry's entry: a peer
+    taking the chat over either sees this turn, or replaced the row first and this call returns
+    None, so the caller stands the turn down instead of running a second writer under a dead lease.
+
+    Returns ``(marker_key, turn_token)``; None when the lease was superseded before publication.
+    """
+    marker_home = _session_home(session)  # ty: ignore[unresolved-reference]
+    marker_key = str(session.get("session_key") or "")
+    claim = session.get("_turn_claim")
+    marker_attempt, marker_text = getattr(claim, "auto_continue", None) or (0, None)
+    marker_text = marker_text or text
+    if not isinstance(marker_text, str):
+        marker_text = ""  # structured content the client sent instead of text: record a blank marker
+    extra = {"notification_category": "diagnostic"} if notification_category == "diagnostic" else {}
+
+    def _record() -> str:
+        return record_turn_start(marker_home, str(marker_key), marker_text, attempts=marker_attempt,  # ty: ignore[unresolved-reference]
+                                 auto_continue=auto_continue, **extra)
+
+    held = session.get("active_session_lease")
+    registry_lease = (held is not None and getattr(held, "enabled", False)
+                      and not getattr(held, "released", False) and getattr(held, "lease_id", ""))
+    if registry_lease:
+        from hermes_cli import active_sessions as _active_sessions
+        published, token = _active_sessions.publish_lease_busy(held, _record)
+        if not published:
+            return None
+    else:
+        token = _record()
+    if not token:
+        token = ""
+    token = str(token)
+    with session["history_lock"]:
+        session["_active_turn_marker_key"] = marker_key
+        session["_active_turn_marker_token"] = token
+        marker_cancelled = bool(session.get("_turn_cancel_requested"))
+    if marker_cancelled:
+        clear_turn_marker(marker_home, str(marker_key), identity={"turn_token": token})  # ty: ignore[unresolved-reference]
+    return str(marker_key), token
 
 
 @dataclasses.dataclass(slots=True)
@@ -982,6 +1031,21 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
             cols, streamer)
 
 
+def _stream_progress(sid: str) -> None:
+    """A streamed text delta is turn progress too: refresh the durable turn marker.
+
+    Tool/thinking callbacks already heartbeat the marker through ``agent_callbacks``; a long answer
+    streaming with no tool call in between would otherwise count as no progress and, past
+    ``sessions.takeover_stale_turn_s``, look hung to a Desktop peer taking the chat over. Best
+    effort, and throttled in process by ``touch_turn_marker`` (no file I/O while under the interval).
+    """
+    try:
+        from tui_gateway.agent_callbacks import _touch_turn_progress
+        _touch_turn_progress(sid)
+    except Exception:
+        logger.debug("stream progress heartbeat failed sid=%s", sid, exc_info=True)  # ty: ignore[unresolved-reference]
+
+
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
@@ -999,6 +1063,7 @@ def _invoke_agent(
     hold = SilenceMarkerStreamHold() if _is_bot_mode_session(session) else None
 
     def _stream(delta):
+        _stream_progress(sid)  # streamed text is progress: a long answer is not a hung turn
         if getattr(agent, "_mute_notification_reply", False):
             return
         if hold is not None and isinstance(delta, str):
@@ -1452,6 +1517,22 @@ def _run_prompt_submit(
             _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
         return False
     images, agent = admitted
+    # Publication is part of admission: the marker is on disk (under the registry lock, only while
+    # this lease is still the registry's entry) BEFORE any worker thread exists, so a Desktop peer
+    # taking this chat over cannot read an admitted turn as "no turn in flight". None = the lease
+    # was superseded between the ownership check and here; stand this turn down, it never started.
+    _published_marker = _publish_admitted_turn_marker(
+        session, text, auto_continue=terminal_callback is None,
+        notification_category=(display_metadata or {}).get("notification_category"))
+    if _published_marker is None:
+        _lease_lost_text = (
+            "This chat is open in another Hermes window/terminal. "
+            "Use it there, or start a new chat here.")
+        logger.info("Session %s: lease superseded at admission; standing down", sid)  # ty: ignore[unresolved-reference]
+        _settle_unstarted_turn(sid, session, claim, error=_lease_lost_text)
+        _emit("error", sid, {"message": _lease_lost_text})  # ty: ignore[unresolved-reference]
+        return False
+    _marker_key, _marker_token = _published_marker
     from gateway.warning_notifications import diagnostic_turn_muted
     from agent.notification_presentation import notification_config_snapshot
     with _session_profile_runtime_scope(session):
@@ -1498,10 +1579,10 @@ def _run_prompt_submit(
         st = _TurnRun(
             session["agent"], session.pop("one_turn_model_restore", None), terminal_callback,
             receipt_committed=terminal_callback is None)
-        st.marker_key = _record_turn_marker(session, text, auto_continue=terminal_callback is None,
-            notification_category=(display_metadata or {}).get("notification_category"), claim=claim)
-        with session["history_lock"]:
-            st.marker_token = str(session.get("_active_turn_marker_token") or "")
+        # The marker was recorded at admission (``_publish_admitted_turn_marker``): carry its key and
+        # immutable token into this turn rather than recording a second one here.
+        st.marker_key = _marker_key
+        st.marker_token = _marker_token
         goal_followup = None
         try:
             prepared = _prepare_turn_input(sid, session, st, text, images, display_metadata)
@@ -1584,9 +1665,12 @@ def _run_prompt_submit(
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup
     def release_unstarted() -> None:
-        """No body ran (so its ``finally`` never settles): settle this turn's claim and drop its wire identity,
-        never a newer turn's."""
+        """No body ran (so its ``finally`` never settles): settle this turn's claim, retire the busy marker
+        published at admission, and drop its wire identity, never a newer turn's."""
         settled = _settle_unstarted_turn(sid, session, claim, error="The turn could not start.")
+        _marker_token_out = _marker_token
+        _mk = {'turn_token': _marker_token_out}
+        _retire_turn_marker(session, _marker_key, **_mk)  # ty: ignore[unresolved-reference]
         with session["history_lock"]:
             if session.get(SESSION_KEY) is segments:
                 session.pop(SESSION_KEY)

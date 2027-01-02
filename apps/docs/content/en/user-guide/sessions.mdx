@@ -305,21 +305,26 @@ What happens:
 
 **Limitation worth knowing:** for non-thread-capable platforms with multi-user group home channels, the synthetic turn keys as a DM-style session. This works for self-DM home channels (the typical setup) but isn't ideal for genuinely shared group chats. Threading covers Telegram / Discord / Slack / Matrix — by far the common case — so most setups never hit this.
 
-### Continue a Chat on Another Client (same home)
+### Continue a Desktop Chat After a Reconnect (same home)
 
-Clients that share one `HERMES_HOME` — Desktop on two computers, the web/Android
-dashboard, and a CLI or TUI session — open the **same stored session** and share
-one live lease in that home's session registry. Opening a chat a second client
-already holds does not fork it: the newer client takes the lease over when, and
-only when, the registry proves the current holder is not working in it.
+A Desktop app dials a fresh backend process for every connection, so a reconnect
+(renderer reload, SSH reconnect, gateway restart) can leave a chat leased by a
+backend that is no longer on screen. Desktop backends of the same installation and
+the same `HERMES_HOME` hand the lease over automatically, and only when the
+registry proves three things about the current holder:
 
-"What is working" is read from the chat's durable turn marker, which every running
-turn writes at its start and refreshes on real progress (tool steps, streamed
-deltas). A holder's turn is treated as **still running** and the handoff is
-refused while that progress stays current. A turn that emits no progress for
-`sessions.takeover_stale_turn_s` seconds is treated as **hung** and may be
-preempted by the other client. A marker this build cannot read or judge counts as
-still-running, so a handoff only ever happens on proven idleness.
+- it is a Desktop lease of the **same installation** (the app-instance identity a
+  Desktop backend records on its lease);
+- it has published an explicit `client_attached: false` - its client transport is
+  gone, so the chat is not open in another window of that Desktop;
+- it has no turn in flight: the chat's durable turn marker shows no turn, a turn
+  whose writer is dead, or a turn that has emitted no progress for
+  `sessions.takeover_stale_turn_s` seconds (hung).
+
+Every turn publishes that marker at admission - under the same registry lock as
+the handoff - and refreshes it on real progress, tool steps and streamed text
+alike. A marker this build cannot read or judge counts as still-running, so a
+handoff only ever happens on proven idleness.
 
 ```yaml
 sessions:
@@ -328,13 +333,18 @@ sessions:
 
 `takeover_stale_turn_s` defaults to `900` (15 minutes); `0` or an unreadable
 value keeps that default. Raise it on slow machines or with long single model
-calls, where a genuinely working turn can go quiet for a while. Only interactive
-clients of the same owner participate — a gateway/bot lease is never claimed by
-a window.
+calls, where a genuinely working turn can go quiet for a while.
 
-Because a takeover cannot interrupt the old client's process, the superseded turn
-may keep running; its later turn end, `Stop`, or progress heartbeat no longer
-touches the new owner's marker, so the new owner's turn stays fenced. If the
+A holder that does not publish those keys - a classic CLI or TUI session, a
+gateway/bot lease, an older build - and a Desktop of a different installation keep
+today's behaviour: the second client is refused with "This chat is open in another
+Hermes window/terminal" until the holder releases the lease (an idle Desktop
+releases its lease after ten minutes).
+
+Because a takeover cannot interrupt the old backend's process, its turn may keep
+running; its later turn end, `Stop`, or progress heartbeat no longer touches the
+new owner's marker, and an off-turn rewrite (rewind, compress, model switch) from
+the superseded backend is refused, so the new owner's turn stays fenced. If the
 owner's process dies mid-turn, its marker survives and the next resume can offer
 to continue the interrupted turn.
 

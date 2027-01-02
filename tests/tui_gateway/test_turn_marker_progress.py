@@ -101,3 +101,28 @@ def test_a_real_progress_event_refreshes_the_marker(tmp_path, monkeypatch):
 
     after = json.loads(path.read_text(encoding="utf-8"))["chat-hb"]["progress_at"]
     assert after > before + 25, "a tool step must refresh the progress stamp"
+
+
+def test_a_streamed_delta_refreshes_the_marker(tmp_path, monkeypatch):
+    """Streamed text is progress too: a long answer with no tool call must not read as hung."""
+    from tui_gateway import prompt_turn, server
+
+    home = tmp_path / "home"
+    tm.record_turn_start(home, "chat-stream", "work")
+    path = home / "desktop" / "interrupted_turns.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["chat-stream"]["progress_at"] -= 30
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = json.loads(path.read_text(encoding="utf-8"))["chat-stream"]["progress_at"]
+
+    session = {
+        "session_key": "chat-stream", "source": "desktop", "profile_home": str(home),
+        "history_lock": threading.Lock(), "running": True,
+        "_active_turn_marker_key": "chat-stream",
+    }
+    monkeypatch.setitem(server._sessions, "sid-stream", session)
+
+    prompt_turn._stream_progress("sid-stream")
+
+    after = json.loads(path.read_text(encoding="utf-8"))["chat-stream"]["progress_at"]
+    assert after > before + 25, "a streamed delta must refresh the progress stamp"

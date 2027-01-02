@@ -18,7 +18,7 @@ Two DIFFERENT questions are asked of this file, so there are two readers:
 * ``read_turn_marker`` — the crash auto-continue contract. A marker with no prompt TEXT is nothing to
   re-submit, so it reads as None and a blank/attachment-only turn is never auto-continued.
 * ``read_turn_marker_entry`` / ``turn_in_flight`` — the cross-process "is a turn running for this
-  chat?" contract used by the Desktop lease takeover (``session_lifecycle._holder_turn_in_flight``).
+  chat?" contract used by the Desktop lease takeover (``session_lifecycle._holder_turn_fresh``).
   Every turn that can run records a marker (blank prompt included), so this reader has NO prompt
   requirement and reports "unreadable marker file" separately from "no marker"
   (``MarkerUnreadable``), letting a fail-closed caller tell the two apart."""
@@ -352,7 +352,7 @@ def turn_in_flight(home: Path | str, session_key: str, *, writer_pid: int | None
     ``writer_pid``, when given, is the process whose turn we are asking about (the lease holder):
     a marker naming it answers "alive writer -> in flight, provably dead writer -> not". A marker
     naming somebody ELSE is NOT this writer's turn and reports False here — the caller decides what
-    an unattributable marker means (``session_lifecycle._holder_turn_in_flight`` refuses when the
+    an unattributable marker means (``session_lifecycle._holder_turn_fresh`` refuses when the
     holder's profile can run isolated turns, whose compute-host CHILD writes the marker under its
     own pid). Raises :class:`MarkerUnreadable` for an unreadable marker file.
     """

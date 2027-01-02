@@ -29,6 +29,7 @@ def test_refused_input_reports_a_failed_terminal_outcome():
         "_current_runtime_session_record": contextvars.ContextVar("refused_turn"),
         "_TurnRun": prompt_turn._TurnRun,
         "_record_turn_marker": lambda *args, **kwargs: "marker",
+        "_publish_admitted_turn_marker": lambda *args, **kwargs: ("marker", "token"),
         "_prepare_turn_input": lambda *args: None,
         "_release_turn_scopes": noop, "_post_turn_housekeeping": noop,
         "_clear_inflight_turn": noop,
